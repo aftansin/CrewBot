@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from datetime import datetime, timedelta
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -12,11 +13,14 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.interval import IntervalTrigger
 
 from app.bot.handlers import admin as admin_handlers
+from app.bot.handlers import budget as budget_handlers
 from app.bot.handlers import logbook as logbook_handlers
 from app.bot.handlers import user as user_handlers
 from app.bot.middlewares import DatabaseMiddleware, PilotMiddleware
+from app.budget.service import budget_tick
 from app.config import get_settings
 from app.db.base import create_engine, create_session_factory
 from app.icalendar_feed.fetch import FeedFetcher
@@ -93,6 +97,7 @@ async def run() -> None:
     dp.update.outer_middleware(PilotMiddleware(settings))
 
     dp.include_router(admin_handlers.router)
+    dp.include_router(budget_handlers.router)
     dp.include_router(logbook_handlers.router)
     dp.include_router(user_handlers.router)
 
@@ -100,6 +105,19 @@ async def run() -> None:
 
     scheduler.start()
     await poll_manager.restore_all()
+    if settings.budget_ics_url and settings.budget_chat:
+        # Раз в 55-70 минут; сразу после 10:00 по Москве уходят новые напоминания.
+        scheduler.add_job(
+            budget_tick,
+            IntervalTrigger(minutes=55, jitter=15 * 60),
+            kwargs={"bot": bot, "sessionmaker": session_factory, "settings": settings},
+            id="budget_tick",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            next_run_time=datetime.now(settings.default_tz) + timedelta(seconds=30),
+        )
+        logger.info("Напоминания о платежах включены")
     logger.info("CrewBot запущен")
 
     try:

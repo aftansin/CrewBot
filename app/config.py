@@ -57,6 +57,13 @@ class Settings(BaseSettings):
     cancel_guard_ratio: float = 0.5
     cancel_guard_min_events: int = 4
 
+    # --- Платежи (лента бюджета) ---
+    budget_ics_url: str = ""
+    budget_marks_url: str = ""
+    budget_marks_token: str = ""
+    # Чат для напоминаний. Пусто — первый из ADMIN_IDS.
+    budget_chat_id: int | None = None
+
     # --- Прочее ---
     default_timezone: str = "Europe/Moscow"
     log_level: str = "INFO"
@@ -91,6 +98,12 @@ class Settings(BaseSettings):
             except ValueError:
                 continue
         return result
+
+    @property
+    def budget_chat(self) -> int | None:
+        if self.budget_chat_id:
+            return self.budget_chat_id
+        return self.admin_ids[0] if self.admin_ids else None
 
     def is_admin(self, user_id: int) -> bool:
         return user_id in self.admin_ids

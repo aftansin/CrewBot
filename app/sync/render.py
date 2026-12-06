@@ -12,7 +12,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from app.db.models import Event, EventKind
-from app.icalendar_feed.parse import format_crew
+from app.icalendar_feed.parse import crew_positions, format_crew
 from app.icalendar_feed.types import ParsedEvent
 from app.sync.differ import Diff, FieldChange, UpdatedEvent
 
@@ -207,17 +207,23 @@ def _simple_change_line(change: FieldChange, tz: ZoneInfo) -> str:
 
 
 def _crew_change_lines(old_description: str, new_description: str) -> list[str]:
-    old_crew = set(format_crew(old_description))
-    new_crew = set(format_crew(new_description))
-    removed = sorted(old_crew - new_crew)
-    added = sorted(new_crew - old_crew)
+    """Сравнивает экипаж по человеку. Смена должности (например, на инструктора)
+    — это не "убрали и добавили", а отдельная строка со стрелкой."""
+    old = crew_positions(old_description)
+    new = crew_positions(new_description)
+    removed = sorted(f"{n} ({old[n]})" for n in old.keys() - new.keys())
+    added = sorted(f"{n} ({new[n]})" for n in new.keys() - old.keys())
+    changed = sorted((n, old[n], new[n]) for n in old.keys() & new.keys() if old[n] != new[n])
 
-    if not removed and not added:
+    if not removed and not added and not changed:
         return ["Детали события обновлены."]
 
     lines = ["\U0001f465 Экипаж:"]
     lines.extend(f"  <s>{esc(member)}</s>" for member in removed)
     lines.extend(f"  <b>+ {esc(member)}</b>" for member in added)
+    lines.extend(
+        f"  {esc(name)}: <s>{esc(o)}</s> \u2192 <b>{esc(n)}</b>" for name, o, n in changed
+    )
     return lines
 
 

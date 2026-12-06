@@ -180,3 +180,12 @@ def test_guard_silent_on_small_change():
 def test_naive_now_rejected():
     with pytest.raises(ValueError):
         build_diff([], [], datetime(2026, 9, 12, 10, 0))
+
+
+def test_status_change_is_not_reported_as_removal():
+    from app.sync.render import _crew_change_lines
+    lines = _crew_change_lines("Иванов Иван (2П)\nПетров Пётр (КВС)", "Иванов Иван (ИНС)\nПетров Пётр (КВС)")
+    text = "\n".join(lines)
+    assert "<s>Иванов Иван (2П)</s>" not in text
+    assert "Иванов Иван" in text and "ИНС" in text and "→" in text
+    assert "+ " not in text

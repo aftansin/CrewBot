@@ -149,8 +149,14 @@ def parse_aircraft(description: str) -> str | None:
 # Экипаж и ФИО владельца календаря
 # --------------------------------------------------------------------------
 
-POSITIONS = ("КВС", "2П", "СБ", "БП", "ИНС", "ПИ", "СБЭ", "PIC", "FO", "SCCM", "CCM")
-_POSITIONS_RE = "|".join(POSITIONS)
+POSITIONS = ("КВС", "2П", "СБЭ", "СБ", "БП", "ИНС", "ПИ", "PIC", "FO", "SCCM", "CCM")
+# Статус может быть составным: "КВС-И", "КВС/ИНС", "ИНС-КВС", "Инструктор".
+# Без этого смена статуса на инструктора не распознавалась как экипаж, и бот
+# сообщал, что пилота "убрали" из рейса.
+_POSITIONS_RE = (
+    "(?:" + "|".join(POSITIONS) + r"|[Ии]нструктор\w*|ИНСТР\w*|[Ii]nstructor)"
+    r"(?:\s*[-/]\s*[A-Za-zА-Яа-яЁё0-9]{1,12})?"
+)
 
 # ФИО приходят латиницей, должность — кириллицей. Отчество опционально.
 # Требование явной должности в скобках защищает от ложных срабатываний
@@ -168,6 +174,14 @@ def parse_crew(description: str) -> list[tuple[str, str, str, str]]:
         (last, first, middle or "", position)
         for last, first, middle, position in CREW_RE.findall(description or "")
     ]
+
+
+def crew_positions(description: str) -> dict[str, str]:
+    """{ФИО: должность}. Нужен, чтобы сравнивать экипаж по человеку, а не по строке с должностью."""
+    return {
+        f"{last} {first}{' ' + middle if middle else ''}": position
+        for last, first, middle, position in parse_crew(description)
+    }
 
 
 def format_crew(description: str) -> list[str]:
@@ -391,6 +405,7 @@ __all__ = [
     "ParseError",
     "classify",
     "day_bounds",
+    "crew_positions",
     "format_crew",
     "month_bounds",
     "parse_aircraft",

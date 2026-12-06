@@ -211,3 +211,14 @@ def test_day_off_and_medical_by_emoji():
 
     assert classify("\U0001f3e0 Выходной, 1 день") is EventKind.REST
     assert classify("\U0001f489 Медкомиссия, 2 дня") is EventKind.MEDICAL
+
+
+def test_instructor_status_variants_are_crew():
+    from app.icalendar_feed.parse import crew_positions
+    for pos in ("ИНС", "КВС-И", "КВС/ИНС", "ИНС-КВС", "Инструктор", "КВС-инструктор"):
+        assert crew_positions(f"Иванов Иван ({pos})") == {"Иванов Иван": pos}
+
+
+def test_airport_codes_still_not_crew():
+    from app.icalendar_feed.parse import crew_positions
+    assert crew_positions("Moscow Sheremetyevo (SVO)\nCairo Intl (CAI)") == {}
