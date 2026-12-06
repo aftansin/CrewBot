@@ -504,3 +504,16 @@ class BudgetMark(Base):
     action: Mapped[str] = mapped_column(String(10))  # paid | renewed
     marked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     synced: Mapped[bool] = mapped_column(Boolean, default=False, server_default='0')
+
+
+class WeatherNotice(Base):
+    """Отправленная сводка погоды перед рейсом (событие, за сколько минут)."""
+    __tablename__ = "weather_notice"
+    __table_args__ = (UniqueConstraint("event_id", "minutes", name="uq_weather_event_minutes"),)
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("event.id", ondelete="CASCADE"), nullable=False
+    )
+    minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -25,6 +25,7 @@ from app.db.base import create_engine, create_session_factory
 from app.icalendar_feed.fetch import FeedFetcher
 from app.scheduler import PollManager
 from app.sync.service import SyncService
+from app.weather.service import weather_tick
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,17 @@ async def run() -> None:
 
     scheduler.start()
     await poll_manager.restore_all()
+    if settings.weather_enabled:
+        scheduler.add_job(
+            weather_tick,
+            IntervalTrigger(minutes=5),
+            kwargs={"bot": bot, "session_factory": session_factory, "settings": settings},
+            id="weather_tick",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+        )
+        logger.info("Погода перед вылетом включена")
     if settings.budget_ics_url and settings.budget_chat:
         # Раз в 55-70 минут; сразу после 10:00 по Москве уходят новые напоминания.
         scheduler.add_job(

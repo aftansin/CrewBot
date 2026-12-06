@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     cancel_guard_ratio: float = 0.5
     cancel_guard_min_events: int = 4
 
+    # --- Погода перед вылетом ---
+    weather_enabled: bool = True
+
     # --- Платежи (лента бюджета) ---
     budget_ics_url: str = ""
     budget_marks_url: str = ""
