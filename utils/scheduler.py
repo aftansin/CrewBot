@@ -1,5 +1,4 @@
 import json
-import random
 from datetime import datetime, timedelta
 from hashlib import md5
 from zoneinfo import ZoneInfo
@@ -11,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import Pilot, Event
 from utils.calendar import get_calendar_data, get_events_from_calendar, get_most_frequent_user
-from db.db_requests import (get_db_pilots, update_pilot_full_name, get_pilot_event_by_id,
+from db.db_requests import (get_db_pilot, get_db_pilots, update_pilot_full_name, get_pilot_event_by_id,
                             insert_pilot_event, get_pilot_events_from_yesterday_ascending)
 from utils.notify import notify_new_event, notify_updated_event, notify_deleted_event
 
@@ -150,11 +149,20 @@ async def check_pilot_calendar(bot: Bot, session: AsyncSession, pilot: Pilot):
         await session.rollback()
 
 
-async def start_pilot_calendar_polling(bot, session, scheduler, pilot):
+async def poll_pilot_job(bot: Bot, sessionmaker, pilot_id: int):
+    """Задача планировщика: своя сессия БД на каждый запуск, свежие данные пилота."""
+    async with sessionmaker() as session:
+        pilot = await get_db_pilot(session, pilot_id)
+        if pilot and pilot.ics_url:
+            await check_pilot_calendar(bot, session, pilot)
+
+
+async def start_pilot_calendar_polling(bot, sessionmaker, scheduler, pilot):
+    # Опрос раз в 55-70 минут (55 мин + случайный разброс до 15 мин на каждый запуск)
     scheduler.add_job(
-        check_pilot_calendar,
-        IntervalTrigger(seconds=random.randint(10000, 14000)),
-        kwargs={'bot': bot, 'session': session, 'pilot': pilot},
+        poll_pilot_job,
+        IntervalTrigger(minutes=55, jitter=15 * 60),
+        kwargs={'bot': bot, 'sessionmaker': sessionmaker, 'pilot_id': pilot.id},
         id=f'{pilot.id}_calendar_polling',
         replace_existing=True
     )
@@ -167,9 +175,9 @@ async def remove_pilot_calendar_polling_job(scheduler, pilot):
         scheduler.remove_job(f'{pilot.id}_calendar_polling')
 
 
-async def start_all_calendar_polling(bot, session, scheduler):
-    # достанем всех пилотов из бд
-    pilots = await get_db_pilots(session)
+async def start_all_calendar_polling(bot, sessionmaker, scheduler):
+    async with sessionmaker() as session:
+        pilots = await get_db_pilots(session)
     for pilot in pilots:
         if pilot.ics_url:
-            await start_pilot_calendar_polling(bot, session, scheduler, pilot)
+            await start_pilot_calendar_polling(bot, sessionmaker, scheduler, pilot)

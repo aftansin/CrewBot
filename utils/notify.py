@@ -28,11 +28,27 @@ def strip_summary(summary: str) -> str:
     return result
 
 
-def extract_crew_with_positions(description: str) -> list[str]:
-    """Извлекает ФИО и должности членов экипажа из сложного текста"""
-    pattern = r"([А-ЯЁ][А-ЯЁа-яё-]+)\s+([А-ЯЁ][А-ЯЁа-яё-]+)(?:\s+([А-ЯЁ][А-ЯЁа-яё-]+))?\s*\((КВС|2П|СБ)\)"
-    matches = re.findall(pattern, description)
-    return [f"{last} {first} {mid + ' ' if mid else ''}({pos})" for last, first, mid, pos in matches]
+CREW_RE = re.compile(
+    r"([А-ЯЁ][А-ЯЁа-яё-]+)\s+([А-ЯЁ][А-ЯЁа-яё-]+)(?:\s+([А-ЯЁ][А-ЯЁа-яё-]+))?\s*\(([^()]{1,30})\)"
+)
+
+
+def extract_crew(description: str) -> dict[str, str]:
+    """Возвращает {ФИО: должность}. Должность — любой текст в скобках после ФИО
+    (КВС, 2П, СБ, инструктор и т.д.), чтобы смена статуса не выглядела как исключение из экипажа."""
+    crew = {}
+    for last, first, mid, pos in CREW_RE.findall(description or ""):
+        crew[f"{last} {first}{' ' + mid if mid else ''}"] = pos.strip()
+    return crew
+
+
+def diff_crew(old_desc: str, new_desc: str) -> tuple[list[str], list[str], list[tuple[str, str, str]]]:
+    """Сравнивает экипаж по ФИО. Возвращает (убраны, добавлены, сменили должность)."""
+    old, new = extract_crew(old_desc), extract_crew(new_desc)
+    removed = [f"{n} ({old[n]})" for n in old.keys() - new.keys()]
+    added = [f"{n} ({new[n]})" for n in new.keys() - old.keys()]
+    changed = [(n, old[n], new[n]) for n in old.keys() & new.keys() if old[n] != new[n]]
+    return sorted(removed), sorted(added), sorted(changed)
 
 
 async def notify_new_event(bot: Bot, chat_id: int, event: Event):
@@ -76,25 +92,13 @@ async def notify_updated_event(bot: Bot, chat_id: int, old_values: dict, new_eve
             new_desc = new_event.get('description', '')
 
             if old_desc != new_desc:
-                old_crew = extract_crew_with_positions(old_desc)
-                new_crew = extract_crew_with_positions(new_desc)
-
-                # Создаем множества для сравнения
-                old_set = set(old_crew)
-                new_set = set(new_crew)
-
-                # Находим различия
-                removed = old_set - new_set
-                added = new_set - old_set
-
-                if removed or added:
-                    crew_changes = []
-                    if removed:
-                        crew_changes.append("\n".join(f"• <s>{m}</s>" for m in removed))
-                    if added:
-                        crew_changes.append("\n".join(f"• {m}" for m in added))
-
-                    changes.append("👥 Crew change:\n" + "\n".join(crew_changes))
+                removed, added, changed = diff_crew(old_desc, new_desc)
+                parts = []
+                parts += [f"• <s>{m}</s>" for m in removed]
+                parts += [f"• {m}" for m in added]
+                parts += [f"• {n}: <s>{o}</s> → {nw}" for n, o, nw in changed]
+                if parts:
+                    changes.append("👥 Crew change:\n" + "\n".join(parts))
 
     if changes:
         message = (

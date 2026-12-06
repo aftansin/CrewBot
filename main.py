@@ -42,7 +42,8 @@ async def main() -> None:
 
     dp = Dispatcher(
         db_engine=engine,
-        admin_id=ADMIN_ID
+        admin_id=ADMIN_ID,
+        sessionmaker=sessionmaker
     )
     dp.include_router(start_router)
     dp.include_router(start_dialog)
@@ -62,9 +63,8 @@ async def main() -> None:
     # Инициализация APScheduler
     scheduler = AsyncIOScheduler()
     # Активация пользовательских таймеров
-    # async with sessionmaker() as session:
-    #     await start_all_calendar_polling(bot, session, scheduler)
-    # scheduler.start()
+    await start_all_calendar_polling(bot, sessionmaker, scheduler)
+    scheduler.start()
 
     dp.update.outer_middleware(IsAdminMiddleware())
     dp.update.outer_middleware(DatabaseMiddleware(sessionmaker))

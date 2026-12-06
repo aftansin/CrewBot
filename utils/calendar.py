@@ -17,7 +17,7 @@ async def get_calendar_data(url: str):
     headers = {
         "Accept": "text/calendar",
         "Accept-Language": "ru-RU",  # Предпочитаем русский язык
-        "User-Agent": "iOS/17.0 (iPhone) CalendarAgent/185"
+        "User-Agent": "CalendarSync/2.1"
     }
 
     try:
