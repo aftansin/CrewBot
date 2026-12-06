@@ -95,3 +95,28 @@ def get_short_summary(event: Event) -> str:
     if len(event.summary.split('\n')[0]) > 20:
         first_line += '...'
     return f"{date_str} {first_line}"
+
+
+class BudgetReminder(Base):
+    """Отправленное напоминание о платеже (защита от повторов + привязка кнопок)."""
+    __tablename__ = 'budget_reminder'
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    uid: Mapped[str] = mapped_column(String)          # UID события ленты, напр. mortgage-20261222@budget
+    sent_on: Mapped[str] = mapped_column(String(10))  # дата отправки YYYY-MM-DD (МСК)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    summary: Mapped[str] = mapped_column(String)
+    done: Mapped[bool] = mapped_column(default=False)  # отмечено пользователем
+
+    __table_args__ = (Index('idx_budget_reminder_uid_day', 'uid', 'sent_on'),)
+
+
+class BudgetMark(Base):
+    """Отметка «оплачено / продлено», которую нужно передать в таблицу бюджета."""
+    __tablename__ = 'budget_mark'
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    uid: Mapped[str] = mapped_column(String)
+    action: Mapped[str] = mapped_column(String(10))  # paid | renewed
+    marked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    synced: Mapped[bool] = mapped_column(default=False)
