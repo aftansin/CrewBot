@@ -119,7 +119,6 @@ class PollManager:
             pilots = await repo.list_pilots(session, only_linked=True)
             for pilot in pilots:
                 self.schedule(pilot.id, pilot.poll_interval_minutes)
-                self.schedule_backup(pilot.id)
         logger.info("Восстановлено задач опроса: %s", len(pilots))
 
     async def _run(self, pilot_id: int) -> None:

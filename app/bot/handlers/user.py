@@ -15,6 +15,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.bot import calendar_view as cv
 from app.bot import keyboards as kb
 from app.config import Settings
 from app.db import repo
@@ -123,7 +124,7 @@ async def cmd_help(message: Message, settings: Settings) -> None:
         "\u2022 Показывает план на ближайшее время.\n\n"
         "<b>Команды</b>\n"
         "/start — меню\n"
-        "/plan — план\n"
+        "/plan — календарь\n"
         "/stats — налёт\n"
         "/settings — интервал проверки и уведомления\n"
         "/delete — удалить все свои данные\n\n"
@@ -193,7 +194,6 @@ async def receive_url(
         return
 
     poll_manager.schedule(pilot.id, pilot.poll_interval_minutes)
-    poll_manager.schedule_backup(pilot.id)
     await session.refresh(pilot)
     loaded = await repo.count_events(session, pilot.id)
     await status.edit_text(
@@ -290,8 +290,44 @@ async def refresh(
 async def cmd_plan(
     message: Message, session: AsyncSession, pilot: Pilot, settings: Settings
 ) -> None:
-    text, markup = await _build_plan(session, pilot, settings, page=0, scope="upcoming")
+    text, markup = await _build_calendar(session, pilot, settings, 0, 0, 0)
     await message.answer(text, reply_markup=markup)
+
+
+async def _build_calendar(
+    session: AsyncSession, pilot: Pilot, settings: Settings, year: int, month: int, day: int
+):
+    tz = pilot_tz(pilot, settings)
+    today = datetime.now(tz=tz).date()
+    if not year:
+        year, month = today.year, today.month
+    start, end = cv.month_range(year, month, tz)
+    events = list(await repo.get_events_in_range(session, pilot.id, start, end))
+    days = cv.group_by_day(events, tz)
+    if day:
+        from datetime import date as _date
+
+        selected = _date(year, month, day)
+        return (
+            cv.day_text(selected, days.get(selected, []), tz),
+            cv.day_keyboard(year, month, day),
+        )
+    return cv.month_text(year, month, days, today), cv.month_keyboard(year, month, days, today)
+
+
+@router.callback_query(kb.CalCB.filter())
+async def show_calendar(
+    call: CallbackQuery,
+    callback_data: kb.CalCB,
+    session: AsyncSession,
+    pilot: Pilot,
+    settings: Settings,
+) -> None:
+    text, markup = await _build_calendar(
+        session, pilot, settings, callback_data.year, callback_data.month, callback_data.day
+    )
+    await _render(call, text, markup)
+    await call.answer()
 
 
 @router.callback_query(kb.PlanCB.filter())
@@ -386,8 +422,6 @@ async def build_stats_text(session: AsyncSession, pilot: Pilot, settings: Settin
     tz = pilot_tz(pilot, settings)
     now = datetime.now(tz=tz)
 
-    from app.db import logbook_repo as lrepo
-
     lines = ["\U0001f4ca <b>Налёт</b>", ""]
     lines.append("<b>По расписанию</b> <i>(из календаря)</i>")
     for offset, label in ((-1, "Прошлый"), (0, "Текущий"), (1, "Следующий")):
@@ -396,21 +430,6 @@ async def build_stats_text(session: AsyncSession, pilot: Pilot, settings: Settin
         value = fmt_minutes(minutes)
         row = f"{label} ({start:%m.%Y}): "
         row += f"<b>{value}</b>" if offset == 0 else value
-        lines.append(row)
-
-    # Те же месяцы по книжке. Расписание показывает только текущий и
-    # следующий месяц, прошлый из ленты уже пропал — отсюда нули выше.
-    # Книжка помнит всё, поэтому цифры рядом и нужны.
-    lines.append("")
-    lines.append("<b>По книжке</b> <i>(фактический)</i>")
-    for offset, label in ((-1, "Прошлый"), (0, "Текущий")):
-        start, end = month_bounds(now, tz, offset)
-        totals = await lrepo.month_totals(session, pilot.id, start.date(), end.date())
-        value = fmt_minutes(totals["block"])
-        row = f"{label} ({start:%m.%Y}): "
-        row += f"<b>{value}</b>" if offset == 0 else value
-        if totals["night"]:
-            row += f"   ночь {fmt_minutes(totals['night'])}"
         lines.append(row)
 
     start, end = month_bounds(now, tz)
@@ -429,7 +448,7 @@ async def build_stats_text(session: AsyncSession, pilot: Pilot, settings: Settin
     lines.append("")
     lines.append(
         "<i>Расписание показывает текущий и следующий месяц, "
-        "прошлый из ленты уже пропал. Книжка помнит всё.</i>"
+        "прошлый из ленты уже пропал.</i>"
     )
     return "\n".join(lines)
 

@@ -40,6 +40,12 @@ class MenuCB(CallbackData, prefix="menu"):
     action: str  # main | refresh | plan | stats | settings | link | unlink | help
 
 
+class CalCB(CallbackData, prefix="cal"):
+    year: int       # 0 — текущий месяц
+    month: int
+    day: int = 0    # 0 — показать сетку месяца
+
+
 class PlanCB(CallbackData, prefix="plan"):
     page: int
     scope: str  # upcoming | month
@@ -70,9 +76,9 @@ def main_menu(has_link: bool, is_admin: bool) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     if has_link:
         builder.button(text="\U0001f501 Обновить план", callback_data=MenuCB(action="refresh"))
-        builder.button(text="\U0001f4c5 Мой план", callback_data=PlanCB(page=0, scope="upcoming"))
+        builder.button(text="\U0001f4c5 Календарь", callback_data=CalCB(year=0, month=0))
+        builder.button(text="\U0001f4cb Списком", callback_data=PlanCB(page=0, scope="upcoming"))
         builder.button(text="\U0001f4ca Налёт", callback_data=MenuCB(action="stats"))
-        builder.button(text="\U0001f4d2 Книжка", callback_data=LogbookEntryCB())
         builder.button(text="\u2699\ufe0f Настройки", callback_data=MenuCB(action="settings"))
         builder.adjust(1, 2, 2)
     else:
@@ -80,13 +86,6 @@ def main_menu(has_link: bool, is_admin: bool) -> InlineKeyboardMarkup:
         builder.button(text="\u2139\ufe0f Помощь", callback_data=MenuCB(action="help"))
         builder.adjust(1)
 
-    if is_admin:
-        builder.row(
-            InlineKeyboardButton(
-                text="\U0001f9d1\u200d\u2708\ufe0f Пользователи",
-                callback_data=AdminCB(action="list").pack(),
-            )
-        )
     return builder.as_markup()
 
 
@@ -172,12 +171,6 @@ def settings_keyboard(current_interval: int, notifications_on: bool) -> InlineKe
     bell = "\U0001f514 Уведомления: вкл" if notifications_on else "\U0001f515 Уведомления: выкл"
     builder.row(
         InlineKeyboardButton(text=bell, callback_data=MenuCB(action="toggle_notify").pack())
-    )
-    builder.row(
-        InlineKeyboardButton(
-            text="\U0001f4be Резервная копия книжки",
-            callback_data=BackupCB().pack(),
-        )
     )
     builder.row(
         InlineKeyboardButton(

@@ -17,7 +17,6 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from app.bot.handlers import admin as admin_handlers
 from app.bot.handlers import budget as budget_handlers
-from app.bot.handlers import logbook as logbook_handlers
 from app.bot.handlers import user as user_handlers
 from app.bot.middlewares import DatabaseMiddleware, PilotMiddleware
 from app.budget.service import budget_tick
@@ -31,10 +30,8 @@ logger = logging.getLogger(__name__)
 
 BOT_COMMANDS = [
     BotCommand(command="start", description="Меню"),
-    BotCommand(command="plan", description="Мой план"),
+    BotCommand(command="plan", description="Календарь"),
     BotCommand(command="stats", description="Налёт за месяц"),
-    BotCommand(command="logbook", description="Лётная книжка"),
-    BotCommand(command="backup", description="Резервная копия книжки"),
     BotCommand(command="settings", description="Настройки"),
     BotCommand(command="help", description="Справка"),
     BotCommand(command="delete", description="Удалить мои данные"),
@@ -98,7 +95,6 @@ async def run() -> None:
 
     dp.include_router(admin_handlers.router)
     dp.include_router(budget_handlers.router)
-    dp.include_router(logbook_handlers.router)
     dp.include_router(user_handlers.router)
 
     await bot.set_my_commands(BOT_COMMANDS)
