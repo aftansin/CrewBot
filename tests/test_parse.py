@@ -215,7 +215,8 @@ def test_day_off_and_medical_by_emoji():
 
 def test_instructor_status_variants_are_crew():
     from app.icalendar_feed.parse import crew_positions
-    for pos in ("ИНС", "КВС-И", "КВС/ИНС", "ИНС-КВС", "Инструктор", "КВС-инструктор"):
+    positions = ("ИНС", "КВС-И", "КВС/ИНС", "ИНС-КВС", "Инструктор", "КВС-инстр.", "2П-стажер")
+    for pos in positions:
         assert crew_positions(f"Иванов Иван ({pos})") == {"Иванов Иван": pos}
 
 
