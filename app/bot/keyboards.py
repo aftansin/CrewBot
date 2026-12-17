@@ -82,7 +82,7 @@ def main_menu(has_link: bool, is_admin: bool) -> InlineKeyboardMarkup:
         builder.button(text="\u2699\ufe0f Настройки", callback_data=MenuCB(action="settings"))
         builder.adjust(1, 2, 2)
     else:
-        builder.button(text="\U0001f517 Привязать календарь", callback_data=MenuCB(action="link"))
+        builder.button(text="\U0001f517 Войти в личный кабинет", callback_data=MenuCB(action="link"))
         builder.button(text="\u2139\ufe0f Помощь", callback_data=MenuCB(action="help"))
         builder.adjust(1)
 
@@ -199,7 +199,7 @@ def confirm_keyboard(action: str) -> InlineKeyboardMarkup:
 def admin_list_keyboard(pilots, page: int, total_pages: int) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for pilot in pilots:
-        mark = "\U0001f7e2" if pilot.ics_url else "\u26aa"
+        mark = "\U0001f7e2" if pilot.portal_linked else "\u26aa"
         builder.row(
             InlineKeyboardButton(
                 text=f"{mark} {pilot.display_name}"[:64],

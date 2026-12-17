@@ -26,10 +26,25 @@ class Settings(BaseSettings):
     # --- База данных ---
     database_url: str = "postgresql+asyncpg://crewbot:crewbot@db:5432/crewbot"
 
-    # --- Календарь ---
-    # Префикс, который обязан иметь URL подписки. Защищает от того,
-    # что пользователь вставит в бота произвольную ссылку.
+    # --- Календарь (старое, отключено провайдером, оставлено для истории) ---
     ics_url_prefix: str = "https://crew.aeroflot.ru/api/calendar/ics/"
+
+    # --- Личный кабинет (новый источник плана) ---
+    portal_base_url: str = "https://crew-pers-area.aeroflot.ru"
+    portal_login_path: str = "/gate/api/v2/login"
+    portal_refresh_path: str = "/gate/api/v2/refresh_token"
+    portal_calendar_path: str = "/gate/pers_area/api/v3/calendar/pilots"
+    # Сколько дней вперёд и назад тянуть план за один опрос.
+    portal_window_back_days: int = 14
+    portal_window_forward_days: int = 60
+    # Обновлять access-токен заранее, не дожидаясь самого истечения.
+    portal_token_refresh_margin_minutes: int = 15
+    # Ключ шифрования логина/пароля/токенов в базе (Fernet, urlsafe base64,
+    # 32 байта). Сгенерировать: python -c "from cryptography.fernet import
+    # Fernet; print(Fernet.generate_key().decode())". Без него приложение
+    # не стартует — хранить секреты открытым текстом нельзя даже временно.
+    credential_enc_key: str
+
     http_timeout_seconds: int = 30
     http_retries: int = 3
     # Прокси для запросов к календарю, через запятую. Пусто — напрямую.

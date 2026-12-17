@@ -1,4 +1,10 @@
-"""Оркестрация синхронизации: лента -> разбор -> diff -> база -> уведомления."""
+"""Оркестрация синхронизации: портал -> разбор -> diff -> база -> уведомления.
+
+Источник плана — личный кабинет (``app.aeroflot_portal``), не старая ICS-лента
+(она отключена провайдером). Сам diff/apply/notify не изменился ни на строчку:
+оба источника отдают один и тот же ``ParsedEvent``, и всё, что ниже этого
+контракта, разницы не видит.
+"""
 
 from __future__ import annotations
 
@@ -6,19 +12,21 @@ import asyncio
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.aeroflot_portal.client import PortalAuthError, PortalClient, PortalError
+from app.aeroflot_portal.parse import parse_calendar
+from app.aeroflot_portal.session import PortalNotConfigured, ensure_access_token
 from app.config import Settings
 from app.db import repo
 from app.db.models import Event, EventStatus, Pilot, SyncStatus
-from app.icalendar_feed.fetch import FeedError, FeedFetcher
-from app.icalendar_feed.parse import ParseError, parse_feed
 from app.icalendar_feed.types import ParsedEvent
+from app.security.crypto import Crypto
 from app.sync.differ import Diff, build_diff, guard_tripped
 from app.sync.render import render_diff
 
@@ -44,12 +52,14 @@ class SyncService:
         self,
         bot: Bot,
         session_factory: async_sessionmaker[AsyncSession],
-        fetcher: FeedFetcher,
+        portal_client: PortalClient,
+        crypto: Crypto,
         settings: Settings,
     ) -> None:
         self._bot = bot
         self._session_factory = session_factory
-        self._fetcher = fetcher
+        self._portal_client = portal_client
+        self._crypto = crypto
         self._settings = settings
         # Один пилот — одна параллельная синхронизация. Без этого двойное
         # нажатие "Обновить" рассылало дубли уведомлений.
@@ -75,36 +85,52 @@ class SyncService:
 
     async def _sync(self, session: AsyncSession, pilot_id: int, notify: bool) -> SyncResult:
         pilot = await repo.get_pilot(session, pilot_id)
-        if pilot is None or not pilot.ics_url:
-            return SyncResult(status=SyncStatus.FETCH_ERROR, error="Ссылка не задана")
+        if pilot is None or not pilot.portal_login:
+            return SyncResult(status=SyncStatus.FETCH_ERROR, error="Личный кабинет не привязан")
 
         tz = _tz_of(pilot, self._settings)
 
         try:
-            # Автоматический опрос пользуется условными запросами: если лента
-            # не менялась, провайдер вернёт 304, и мы сразу выходим.
-            # Ручное «Обновить» всегда тянет ленту целиком.
-            raw = await self._fetcher.fetch(
-                pilot.ics_url,
-                allow_not_modified=self._settings.conditional_requests and not notify,
+            access_token = await ensure_access_token(
+                session,
+                pilot,
+                self._portal_client,
+                self._crypto,
+                timedelta(minutes=self._settings.portal_token_refresh_margin_minutes),
             )
-        except FeedError as exc:
+        except PortalNotConfigured as exc:
+            return SyncResult(status=SyncStatus.FETCH_ERROR, error=str(exc))
+        except PortalAuthError as exc:
+            await repo.set_sync_result(session, pilot, SyncStatus.FETCH_ERROR, str(exc))
+            # Не спамим на каждый фоновый опрос: только один раз на эпизод
+            # недоступности, пока пилот не введёт пароль заново.
+            if not pilot.portal_invalid_notified:
+                await self._send(
+                    pilot.id,
+                    "\u26a0\ufe0f Не получается обновить план личного кабинета: "
+                    "пароль или сессия больше не принимаются порталом.\n\n"
+                    "Откройте меню бота и нажмите «Войти в личный кабинет», "
+                    "чтобы ввести пароль заново.",
+                )
+                await repo.mark_portal_invalid_notified(session, pilot)
+            return SyncResult(status=SyncStatus.FETCH_ERROR, error=str(exc))
+        except PortalError as exc:
             await repo.set_sync_result(session, pilot, SyncStatus.FETCH_ERROR, str(exc))
             return SyncResult(status=SyncStatus.FETCH_ERROR, error=str(exc))
 
-        if raw is None:
-            # 304 Not Modified: план не изменился, делать нечего.
-            await repo.set_sync_result(session, pilot, SyncStatus.OK)
-            return SyncResult(status=SyncStatus.OK, not_modified=True)
+        now_local = datetime.now(tz=tz)
+        window_start = (now_local - timedelta(days=self._settings.portal_window_back_days)).date()
+        window_end = (now_local + timedelta(days=self._settings.portal_window_forward_days)).date()
 
         try:
-            parsed_events, owner = parse_feed(raw, tz)
-        except ParseError as exc:
-            await repo.set_sync_result(session, pilot, SyncStatus.PARSE_ERROR, str(exc))
-            return SyncResult(status=SyncStatus.PARSE_ERROR, error=str(exc))
+            raw = await self._portal_client.fetch_calendar(
+                access_token, window_start, window_end, tz_offset=_tz_offset(now_local)
+            )
+        except PortalError as exc:
+            await repo.set_sync_result(session, pilot, SyncStatus.FETCH_ERROR, str(exc))
+            return SyncResult(status=SyncStatus.FETCH_ERROR, error=str(exc))
 
-        if owner and not pilot.last_name:
-            await repo.update_full_name(session, pilot, owner[0], owner[1], owner[2] or None)
+        parsed_events = parse_calendar(raw)
 
         stored_events = list(await repo.get_all_events(session, pilot.id))
         first_run = not stored_events
@@ -187,6 +213,15 @@ def _tz_of(pilot: Pilot, settings: Settings) -> ZoneInfo:
         return ZoneInfo(pilot.timezone)
     except Exception:  # noqa: BLE001
         return settings.default_tz
+
+
+def _tz_offset(moment: datetime) -> str:
+    """"+03:00" для переданного момента — портал хочет смещение, не имя зоны."""
+    offset = moment.utcoffset() or timedelta(0)
+    total_minutes = int(offset.total_seconds() // 60)
+    sign = "+" if total_minutes >= 0 else "-"
+    hours, minutes = divmod(abs(total_minutes), 60)
+    return f"{sign}{hours:02d}:{minutes:02d}"
 
 
 def _build_event(pilot_id: int, parsed: ParsedEvent, now: datetime) -> Event:

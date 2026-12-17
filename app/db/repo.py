@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Event, EventKind, EventStatus, Pilot, SyncStatus
+from app.db.models import Event, EventKind, EventStatus, Pilot, PortalAuthStatus, SyncStatus
 
 # --------------------------------------------------------------------------
 # Пилоты
@@ -66,7 +66,9 @@ async def get_or_create_pilot(
 async def list_pilots(session: AsyncSession, only_linked: bool = False) -> Sequence[Pilot]:
     stmt = select(Pilot).order_by(Pilot.created_at.desc())
     if only_linked:
-        stmt = stmt.where(Pilot.ics_url.is_not(None), Pilot.is_blocked.is_(False))
+        stmt = stmt.where(
+            Pilot.portal_auth_status == PortalAuthStatus.OK, Pilot.is_blocked.is_(False)
+        )
     result = await session.execute(stmt)
     return result.scalars().all()
 
@@ -78,6 +80,77 @@ async def set_ics_url(session: AsyncSession, pilot: Pilot, url: str | None) -> N
         pilot.last_sync_at = None
         pilot.last_sync_status = None
         pilot.last_sync_error = None
+    await session.flush()
+
+
+async def set_portal_credentials(
+    session: AsyncSession,
+    pilot: Pilot,
+    *,
+    login: str,
+    password_enc: str,
+    access_token_enc: str,
+    refresh_token_enc: str,
+    expires_at: datetime,
+) -> None:
+    """Успешный вход (или повторный после INVALID). Пароль перезаписывается —
+
+    это единственное место, где он вообще задаётся.
+    """
+    pilot.portal_login = login
+    pilot.portal_password_enc = password_enc
+    pilot.portal_access_token_enc = access_token_enc
+    pilot.portal_refresh_token_enc = refresh_token_enc
+    pilot.portal_token_expires_at = expires_at
+    pilot.portal_auth_status = PortalAuthStatus.OK
+    pilot.portal_invalid_notified = False
+    pilot.linked_at = datetime.now(tz=ZoneInfo("UTC"))
+    await session.flush()
+
+
+async def set_portal_tokens(
+    session: AsyncSession,
+    pilot: Pilot,
+    *,
+    access_token_enc: str,
+    refresh_token_enc: str,
+    expires_at: datetime,
+) -> None:
+    """Обновление пары токенов по refresh-token, без изменения пароля."""
+    pilot.portal_access_token_enc = access_token_enc
+    pilot.portal_refresh_token_enc = refresh_token_enc
+    pilot.portal_token_expires_at = expires_at
+    pilot.portal_auth_status = PortalAuthStatus.OK
+    await session.flush()
+
+
+async def set_portal_invalid(session: AsyncSession, pilot: Pilot) -> None:
+    """И refresh, и логин по сохранённому паролю не прошли.
+
+    Пароль и логин НЕ стираются — они нужны для отображения ("вход как ...")
+    и перезапишутся сами при следующем успешном входе. Молчать нельзя:
+    без этого статуса бот тихо перестал бы обновлять план.
+    """
+    pilot.portal_auth_status = PortalAuthStatus.INVALID
+    await session.flush()
+
+
+async def mark_portal_invalid_notified(session: AsyncSession, pilot: Pilot) -> None:
+    pilot.portal_invalid_notified = True
+    await session.flush()
+
+
+async def clear_portal_credentials(session: AsyncSession, pilot: Pilot) -> None:
+    pilot.portal_login = None
+    pilot.portal_password_enc = None
+    pilot.portal_access_token_enc = None
+    pilot.portal_refresh_token_enc = None
+    pilot.portal_token_expires_at = None
+    pilot.portal_auth_status = PortalAuthStatus.NOT_CONFIGURED
+    pilot.portal_invalid_notified = False
+    pilot.last_sync_at = None
+    pilot.last_sync_status = None
+    pilot.last_sync_error = None
     await session.flush()
 
 
