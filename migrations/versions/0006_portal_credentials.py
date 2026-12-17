@@ -34,7 +34,7 @@ def upgrade() -> None:
             "portal_auth_status",
             sa.String(length=32),
             nullable=False,
-            server_default="not_configured",
+            server_default="NOT_CONFIGURED",
         ),
     )
     op.add_column(
