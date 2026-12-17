@@ -13,14 +13,15 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from app.aeroflot_portal.client import PortalClient
 from app.bot.handlers import admin as admin_handlers
 from app.bot.handlers import logbook as logbook_handlers
 from app.bot.handlers import user as user_handlers
 from app.bot.middlewares import DatabaseMiddleware, PilotMiddleware
 from app.config import get_settings
 from app.db.base import create_engine, create_session_factory
-from app.icalendar_feed.fetch import FeedFetcher
 from app.scheduler import PollManager
+from app.security.crypto import get_crypto
 from app.sync.service import SyncService
 
 logger = logging.getLogger(__name__)
@@ -66,18 +67,23 @@ async def run() -> None:
         token=settings.bot_token,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
-    fetcher = FeedFetcher(
+    crypto = get_crypto(settings.credential_enc_key)
+    portal_client = PortalClient(
+        base_url=settings.portal_base_url,
+        login_path=settings.portal_login_path,
+        refresh_path=settings.portal_refresh_path,
+        calendar_path=settings.portal_calendar_path,
         timeout_seconds=settings.http_timeout_seconds,
         retries=settings.http_retries,
         proxies=settings.calendar_proxies,
         user_agent=settings.calendar_user_agent,
     )
     if settings.calendar_proxies:
-        logger.info("Запросы к календарю через прокси: %s узла(ов)",
+        logger.info("Запросы к личному кабинету через прокси: %s узла(ов)",
                     len(settings.calendar_proxies))
-    await fetcher.start()
+    await portal_client.start()
 
-    sync_service = SyncService(bot, session_factory, fetcher, settings)
+    sync_service = SyncService(bot, session_factory, portal_client, crypto, settings)
     scheduler = AsyncIOScheduler(timezone=settings.default_timezone)
     poll_manager = PollManager(scheduler, sync_service, session_factory, settings)
 
@@ -86,6 +92,8 @@ async def run() -> None:
         settings=settings,
         sync_service=sync_service,
         poll_manager=poll_manager,
+        portal_client=portal_client,
+        crypto=crypto,
     )
 
     # Порядок важен: сессия -> пилот. PilotMiddleware читает data["session"].
@@ -107,7 +115,7 @@ async def run() -> None:
     finally:
         logger.info("Останавливаюсь\u2026")
         scheduler.shutdown(wait=False)
-        await fetcher.close()
+        await portal_client.close()
         await bot.session.close()
         await engine.dispose()
 

@@ -67,6 +67,15 @@ class SyncStatus(str, enum.Enum):
     GUARD_TRIPPED = "guard_tripped"
 
 
+class PortalAuthStatus(str, enum.Enum):
+    # Логин/пароль не заданы — пилот ещё не проходил привязку.
+    NOT_CONFIGURED = "not_configured"
+    OK = "ok"
+    # Пароль сменился или сессия отозвана — логин и refresh больше не
+    # проходят. Нужен новый ввод пароля от пилота, молча это не чинится.
+    INVALID = "invalid"
+
+
 class Pilot(Base):
     __tablename__ = "pilot"
 
@@ -83,6 +92,25 @@ class Pilot(Base):
     middle_name: Mapped[str | None] = mapped_column(String(128))
 
     ics_url: Mapped[str | None] = mapped_column(Text)
+
+    # --- Личный кабинет (crew-pers-area.aeroflot.ru) ---
+    # Логин хранится открыто (это не секрет — виден в интерфейсе портала
+    # и в адресной книге компании). Пароль и оба токена — только в
+    # зашифрованном виде, см. app.security.crypto.
+    portal_login: Mapped[str | None] = mapped_column(String(64))
+    portal_password_enc: Mapped[str | None] = mapped_column(Text)
+    portal_access_token_enc: Mapped[str | None] = mapped_column(Text)
+    portal_refresh_token_enc: Mapped[str | None] = mapped_column(Text)
+    portal_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    portal_auth_status: Mapped[PortalAuthStatus] = mapped_column(
+        Enum(PortalAuthStatus, name="portal_auth_status", native_enum=False, length=32),
+        default=PortalAuthStatus.NOT_CONFIGURED,
+        nullable=False,
+    )
+    # Чтобы один раз не растрезвонить "пришли пароль заново" при каждом
+    # фоновом опросе — шлём пилоту уведомление об инвалидации один раз.
+    portal_invalid_notified: Mapped[bool] = mapped_column(Boolean, default=False)
+
     timezone: Mapped[str] = mapped_column(String(64), default="Europe/Moscow")
     poll_interval_minutes: Mapped[int] = mapped_column(Integer, default=180)
     notifications_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -106,6 +134,11 @@ class Pilot(Base):
         cascade="all, delete-orphan",
         lazy="selectin",
     )
+
+    @property
+    def portal_linked(self) -> bool:
+        """Личный кабинет подключён и сессия валидна (или ещё не проверялась)."""
+        return self.portal_auth_status is PortalAuthStatus.OK
 
     @property
     def display_name(self) -> str:

@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.bot import keyboards as kb
 from app.config import Settings
 from app.db import repo
-from app.db.models import EventKind, SyncStatus
+from app.db.models import EventKind, PortalAuthStatus, SyncStatus
 from app.icalendar_feed.parse import month_bounds
 from app.sync.render import KIND_ICON, KIND_LABEL, esc, fmt_minutes
 from app.sync.service import SyncService
@@ -87,17 +87,17 @@ async def _build_list(session: AsyncSession, settings: Settings, page: int):
     page = max(0, min(page, total_pages - 1))
     chunk = pilots[page * ADMIN_PAGE_SIZE : (page + 1) * ADMIN_PAGE_SIZE]
 
-    linked = sum(1 for p in pilots if p.ics_url)
+    linked = sum(1 for p in pilots if p.portal_linked)
     failing = sum(
         1
         for p in pilots
-        if p.ics_url and p.last_sync_status not in (None, SyncStatus.OK)
+        if p.portal_linked and p.last_sync_status not in (None, SyncStatus.OK)
     )
 
     text = (
         "\U0001f9d1\u200d\u2708\ufe0f <b>Пользователи</b>\n\n"
         f"Всего: <b>{len(pilots)}</b>\n"
-        f"С привязанным календарём: <b>{linked}</b>\n"
+        f"С подключённым кабинетом: <b>{linked}</b>\n"
         f"С ошибками синхронизации: <b>{failing}</b>"
     )
     return text, kb.admin_list_keyboard(chunk, page, total_pages)
@@ -146,7 +146,12 @@ async def _build_pilot_card(
         f"Username: @{esc(pilot.username) if pilot.username else '\u2014'}",
         f"Регистрация: {pilot.created_at.astimezone(tz):%d.%m.%Y}",
         "",
-        f"Календарь: {'\u2705 привязан' if pilot.ics_url else '\u26aa нет'}",
+        f"Личный кабинет: {'\u2705 подключён' if pilot.portal_linked else '\u26aa нет'}"
+        + (
+            " (пароль не принят)"
+            if pilot.portal_auth_status is PortalAuthStatus.INVALID
+            else ""
+        ),
     ]
 
     if pilot.last_sync_at:

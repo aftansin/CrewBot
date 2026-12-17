@@ -15,12 +15,14 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.aeroflot_portal.client import PortalAuthError, PortalClient, PortalError
 from app.bot import keyboards as kb
 from app.config import Settings
 from app.db import repo
 from app.db.models import Pilot, SyncStatus
 from app.icalendar_feed.parse import month_bounds
 from app.scheduler import PollManager
+from app.security.crypto import Crypto
 from app.sync.render import (
     KIND_ICON,
     KIND_LABEL,
@@ -35,8 +37,9 @@ logger = logging.getLogger(__name__)
 router = Router(name="user")
 
 
-class LinkStates(StatesGroup):
-    waiting_for_url = State()
+class PortalAuthStates(StatesGroup):
+    waiting_for_login = State()
+    waiting_for_password = State()
 
 
 # --------------------------------------------------------------------------
@@ -53,20 +56,21 @@ def pilot_tz(pilot: Pilot, settings: Settings) -> ZoneInfo:
 
 async def show_menu(target: Message | CallbackQuery, pilot: Pilot, is_admin: bool) -> None:
     greeting = pilot.display_name
-    if pilot.ics_url:
+    if pilot.portal_linked:
         text = (
             f"\U0001f6eb <b>CrewBot</b>\n\n"
             f"{esc(greeting)}\n"
-            f"\u2705 Календарь привязан\n"
+            f"\u2705 Личный кабинет подключён ({esc(pilot.portal_login or '')})\n"
             f"{_sync_status_line(pilot)}"
         )
     else:
         text = (
             "\U0001f6eb <b>CrewBot</b>\n\n"
-            "\u274c Календарь не привязан\n\n"
-            "Нажмите «Привязать календарь» и пришлите ссылку подписки."
+            "\u274c Личный кабинет не подключён\n\n"
+            "Нажмите «Войти в личный кабинет» и укажите логин и пароль "
+            "от crew-pers-area.aeroflot.ru."
         )
-    markup = kb.main_menu(has_link=bool(pilot.ics_url), is_admin=is_admin)
+    markup = kb.main_menu(has_link=pilot.portal_linked, is_admin=is_admin)
     await _render(target, text, markup)
 
 
@@ -107,8 +111,9 @@ async def cmd_start(
     if is_new_pilot:
         await message.answer(
             "\U0001f44b Привет! Я слежу за вашим рабочим планом.\n\n"
-            "Пришлите ссылку подписки на календарь — дальше я буду сам "
-            "проверять её и сообщать об изменениях."
+            "Нажмите «Войти в личный кабинет» и пришлите логин и пароль "
+            "от crew-pers-area.aeroflot.ru — дальше я буду сам проверять "
+            "план и сообщать об изменениях."
         )
     await show_menu(message, pilot, is_admin)
 
@@ -117,8 +122,8 @@ async def cmd_start(
 async def cmd_help(message: Message, settings: Settings) -> None:
     await message.answer(
         "<b>Что умеет бот</b>\n\n"
-        "\u2022 Следит за подписным календарём и присылает новые события, "
-        "изменения времени, смены экипажа и отмены.\n"
+        "\u2022 Следит за планом в личном кабинете и присылает новые события, "
+        "изменения времени и отмены.\n"
         "\u2022 Считает налёт за месяц.\n"
         "\u2022 Показывает план на ближайшее время.\n\n"
         "<b>Команды</b>\n"
@@ -127,7 +132,9 @@ async def cmd_help(message: Message, settings: Settings) -> None:
         "/stats — налёт\n"
         "/settings — интервал проверки и уведомления\n"
         "/delete — удалить все свои данные\n\n"
-        f"Ссылка должна начинаться с <code>{esc(settings.ics_url_prefix)}</code>",
+        "Логин и пароль — те же, что для входа на "
+        f"<code>{esc(settings.portal_base_url)}</code>. Пароль хранится "
+        "в зашифрованном виде и нужен только для автоматического входа.",
         reply_markup=kb.back_to_menu(),
     )
 
@@ -138,58 +145,117 @@ async def cmd_menu(message: Message, pilot: Pilot, is_admin: bool) -> None:
 
 
 # --------------------------------------------------------------------------
-# Привязка календаря
+# Вход в личный кабинет
 # --------------------------------------------------------------------------
 
 
 @router.callback_query(kb.MenuCB.filter(F.action == "link"))
-async def ask_for_url(call: CallbackQuery, state: FSMContext, settings: Settings) -> None:
-    await state.set_state(LinkStates.waiting_for_url)
+async def ask_for_login(call: CallbackQuery, state: FSMContext, settings: Settings) -> None:
+    await state.set_state(PortalAuthStates.waiting_for_login)
     await _render(
         call,
-        "Пришлите ссылку подписки на календарь.\n\n"
-        f"Она должна начинаться с <code>{esc(settings.ics_url_prefix)}</code>\n\n"
+        "Пришлите логин личного кабинета "
+        f"(тот же, что для входа на <code>{esc(settings.portal_base_url)}</code>).\n\n"
         "Отменить — /menu",
         kb.back_to_menu("\u274c Отмена"),
     )
     await call.answer()
 
 
-@router.message(StateFilter(LinkStates.waiting_for_url), F.text)
-async def receive_url(
+@router.message(StateFilter(PortalAuthStates.waiting_for_login), F.text)
+async def receive_login(message: Message, state: FSMContext) -> None:
+    login = (message.text or "").strip()
+    if not login or " " in login:
+        await message.answer("\u274c Не похоже на логин. Пришлите ещё раз.")
+        return
+
+    await state.update_data(portal_login=login)
+    await state.set_state(PortalAuthStates.waiting_for_password)
+    await message.answer(
+        "Теперь пришлите пароль.\n\n"
+        "Сообщение с паролем я сразу удалю из чата — в истории он не "
+        "останется. Храню я его в зашифрованном виде и использую только "
+        "для автоматического входа в личный кабинет.\n\n"
+        "Отменить — /menu",
+        reply_markup=kb.back_to_menu("\u274c Отмена"),
+    )
+
+
+@router.message(StateFilter(PortalAuthStates.waiting_for_password), F.text)
+async def receive_password(
     message: Message,
     state: FSMContext,
     session: AsyncSession,
     pilot: Pilot,
     is_admin: bool,
-    settings: Settings,
+    portal_client: PortalClient,
+    crypto: Crypto,
     sync_service: SyncService,
     poll_manager: PollManager,
 ) -> None:
-    url = (message.text or "").strip()
-    if not url.startswith(settings.ics_url_prefix):
-        await message.answer(
-            "\u274c Не похоже на ссылку подписки.\n"
-            f"Ожидается адрес, начинающийся с <code>{esc(settings.ics_url_prefix)}</code>"
-        )
+    password = message.text or ""
+    data = await state.get_data()
+    login = data.get("portal_login")
+
+    # Пароль не должен оставаться в истории чата ни секунды дольше
+    # необходимого — удаляем, что бы ни случилось дальше.
+    try:
+        await message.delete()
+    except TelegramBadRequest:
+        logger.warning("Не удалось удалить сообщение с паролем пилота %s", pilot.id)
+
+    if not login:
+        await message.answer("\u274c Сессия входа истекла, начните заново: /menu")
+        await state.clear()
         return
 
-    await repo.set_ics_url(session, pilot, url)
+    status = await message.answer("\u23f3 Проверяю логин и пароль\u2026")
+
+    try:
+        result = await portal_client.login(login, password)
+    except PortalAuthError:
+        await status.edit_text(
+            "\u274c Неверный логин или пароль. Пришлите пароль ещё раз, "
+            "или /menu для отмены."
+        )
+        return
+    except PortalError as exc:
+        await status.edit_text(
+            f"\u26a0\ufe0f Портал недоступен: <code>{esc(str(exc))}</code>\n"
+            "Попробуйте ещё раз позже."
+        )
+        await state.clear()
+        return
+
+    await repo.set_portal_credentials(
+        session,
+        pilot,
+        login=login,
+        password_enc=crypto.encrypt(password),
+        access_token_enc=crypto.encrypt(result.tokens.access_token),
+        refresh_token_enc=crypto.encrypt(result.tokens.refresh_token),
+        expires_at=result.tokens.expires_at,
+    )
+    await repo.update_full_name(
+        session, pilot, result.identity.surname, result.identity.first_name,
+        result.identity.patronymic,
+    )
     await session.commit()
     await state.clear()
 
-    status = await message.answer("\u23f3 Проверяю ссылку и загружаю план\u2026")
-    result = await sync_service.sync_pilot(pilot.id, notify=False)
+    await status.edit_text("\u2705 Вход выполнен. Загружаю план\u2026")
+    sync_result = await sync_service.sync_pilot(pilot.id, notify=False)
 
-    if not result.ok:
-        await repo.set_ics_url(session, pilot, None)
-        await session.commit()
+    if not sync_result.ok:
         await status.edit_text(
-            "\u274c Не удалось загрузить календарь.\n"
-            f"<code>{esc(result.error or 'неизвестная ошибка')}</code>\n\n"
-            "Проверьте ссылку и попробуйте ещё раз.",
+            "\u26a0\ufe0f Вход выполнен, но план загрузить не удалось.\n"
+            f"<code>{esc(sync_result.error or 'неизвестная ошибка')}</code>\n"
+            "Попробуйте «Обновить» из меню.",
             reply_markup=kb.back_to_menu(),
         )
+        await session.refresh(pilot)
+        poll_manager.schedule(pilot.id, pilot.poll_interval_minutes)
+        poll_manager.schedule_backup(pilot.id)
         return
 
     poll_manager.schedule(pilot.id, pilot.poll_interval_minutes)
@@ -197,7 +263,7 @@ async def receive_url(
     await session.refresh(pilot)
     loaded = await repo.count_events(session, pilot.id)
     await status.edit_text(
-        f"\u2705 Календарь привязан. Загружено событий: <b>{loaded}</b>.\n"
+        f"\u2705 Личный кабинет подключён. Загружено событий: <b>{loaded}</b>.\n"
         f"Буду проверять план каждые {pilot.poll_interval_minutes} мин "
         "и присылать изменения."
     )
@@ -225,9 +291,10 @@ async def noop(call: CallbackQuery) -> None:
 async def menu_help(call: CallbackQuery, settings: Settings) -> None:
     await _render(
         call,
-        "Ссылку подписки можно взять в личном кабинете экипажа — "
-        "раздел с календарём, кнопка подписки.\n\n"
-        f"Ожидается адрес вида <code>{esc(settings.ics_url_prefix)}\u2026</code>",
+        "Логин и пароль — те же, что для входа в личный кабинет экипажа "
+        f"на <code>{esc(settings.portal_base_url)}</code>.\n\n"
+        "Пароль хранится в зашифрованном виде и используется только для "
+        "автоматического обновления плана.",
         kb.back_to_menu(),
     )
     await call.answer()
@@ -241,8 +308,8 @@ async def refresh(
     settings: Settings,
     sync_service: SyncService,
 ) -> None:
-    if not pilot.ics_url:
-        await call.answer("Календарь не привязан", show_alert=True)
+    if not pilot.portal_linked:
+        await call.answer("Личный кабинет не подключён", show_alert=True)
         return
 
     if sync_service.is_running(pilot.id):
@@ -473,7 +540,7 @@ async def set_interval(
 ) -> None:
     await repo.set_poll_interval(session, pilot, callback_data.minutes)
     await session.commit()
-    if pilot.ics_url:
+    if pilot.portal_linked:
         poll_manager.schedule(pilot.id, pilot.poll_interval_minutes)
     await _render(call, _settings_text(pilot), _settings_markup(pilot))
     await call.answer(f"Интервал: {callback_data.minutes} мин")
@@ -491,8 +558,8 @@ async def toggle_notify(call: CallbackQuery, session: AsyncSession, pilot: Pilot
 async def ask_unlink(call: CallbackQuery) -> None:
     await _render(
         call,
-        "Отвязать календарь?\n\n"
-        "Ссылка будет удалена, проверки остановятся. "
+        "Отключить личный кабинет?\n\n"
+        "Логин, пароль и токены будут удалены, проверки остановятся. "
         "История событий сохранится.",
         kb.confirm_keyboard("unlink"),
     )
@@ -509,10 +576,10 @@ async def do_unlink(
     poll_manager: PollManager,
 ) -> None:
     if callback_data.yes:
-        await repo.set_ics_url(session, pilot, None)
+        await repo.clear_portal_credentials(session, pilot)
         await session.commit()
         poll_manager.unschedule(pilot.id)
-        await call.answer("Календарь отвязан")
+        await call.answer("Личный кабинет отключён")
     else:
         await call.answer("Отменено")
     await show_menu(call, pilot, is_admin)
